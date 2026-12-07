@@ -11,9 +11,11 @@ import android.view.WindowManager
 import android.widget.FrameLayout
 import android.widget.TextView
 
+import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.Timeline
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
 
@@ -42,7 +44,6 @@ class PlayerActivity : Activity() {
         }
 
         playerView = PlayerView(this).apply {
-
             useController = true
             controllerAutoShow = true
 
@@ -60,7 +61,6 @@ class PlayerActivity : Activity() {
         }
 
         status = TextView(this).apply {
-
             setTextColor(Color.WHITE)
             textSize = 13f
 
@@ -76,7 +76,6 @@ class PlayerActivity : Activity() {
             )
 
             visibility = View.GONE
-
             isFocusable = false
             isClickable = false
         }
@@ -109,7 +108,6 @@ class PlayerActivity : Activity() {
         val exo = ExoPlayer.Builder(this).build()
 
         player = exo
-
         playerView.player = exo
 
         exo.addListener(object : Player.Listener {
@@ -117,33 +115,25 @@ class PlayerActivity : Activity() {
             override fun onPlaybackStateChanged(
                 playbackState: Int
             ) {
+                updateStatus()
+            }
 
-                status.text = when (playbackState) {
+            override fun onTimelineChanged(
+                timeline: Timeline,
+                reason: Int
+            ) {
+                updateStatus()
+            }
 
-                    Player.STATE_BUFFERING ->
-                        "Cargando…"
-
-                    Player.STATE_READY ->
-                        "Reproductor listo · decodificación seleccionada por Media3/Android"
-
-                    Player.STATE_ENDED ->
-                        "Reproducción finalizada"
-
-                    else -> ""
-                }
-
-                status.visibility =
-                    if (status.text.isEmpty()) {
-                        View.GONE
-                    } else {
-                        View.VISIBLE
-                    }
+            override fun onIsPlayingChanged(
+                isPlaying: Boolean
+            ) {
+                updateStatus()
             }
 
             override fun onPlayerError(
                 error: PlaybackException
             ) {
-
                 status.text =
                     "Error: ${error.errorCodeName}\n" +
                     "${error.message ?: "Sin detalles"}"
@@ -162,6 +152,77 @@ class PlayerActivity : Activity() {
         playerView.post {
             playerView.requestFocus()
             playerView.showController()
+        }
+    }
+
+    private fun updateStatus() {
+
+        val exo = player ?: return
+
+        val duration = exo.duration
+
+        val durationText =
+            if (duration == C.TIME_UNSET || duration <= 0L) {
+                "Desconocida"
+            } else {
+                formatTime(duration)
+            }
+
+        val positionText =
+            formatTime(exo.currentPosition)
+
+        val seekable =
+            exo.isCurrentMediaItemSeekable
+
+        val live =
+            exo.isCurrentMediaItemLive
+
+        val stateText = when (exo.playbackState) {
+
+            Player.STATE_BUFFERING -> "Cargando"
+
+            Player.STATE_READY -> "Reproduciendo"
+
+            Player.STATE_ENDED -> "Finalizado"
+
+            Player.STATE_IDLE -> "En espera"
+
+            else -> "Desconocido"
+        }
+
+        status.text =
+            "Estado: $stateText\n" +
+            "Duración: $durationText\n" +
+            "Posición: $positionText\n" +
+            "Permite búsqueda: ${if (seekable) "SÍ" else "NO"}\n" +
+            "Transmisión en directo: ${if (live) "SÍ" else "NO"}"
+
+        status.visibility = View.VISIBLE
+    }
+
+    private fun formatTime(milliseconds: Long): String {
+
+        if (milliseconds < 0L) return "--:--"
+
+        val totalSeconds = milliseconds / 1000L
+
+        val hours = totalSeconds / 3600L
+        val minutes = (totalSeconds % 3600L) / 60L
+        val seconds = totalSeconds % 60L
+
+        return if (hours > 0L) {
+            String.format(
+                "%02d:%02d:%02d",
+                hours,
+                minutes,
+                seconds
+            )
+        } else {
+            String.format(
+                "%02d:%02d",
+                minutes,
+                seconds
+            )
         }
     }
 
@@ -249,6 +310,7 @@ class PlayerActivity : Activity() {
     }
 
     private fun togglePlayback() {
+
         val exo = player ?: return
 
         if (exo.isPlaying) {
@@ -259,33 +321,49 @@ class PlayerActivity : Activity() {
     }
 
     private fun seekForward() {
+
         val exo = player ?: return
 
-        val duration = exo.duration
+        if (!exo.isCurrentMediaItemSeekable) {
+            updateStatus()
+            playerView.showController()
+            return
+        }
 
+        val duration = exo.duration
         val target = exo.currentPosition + SEEK_INTERVAL
 
-        exo.seekTo(
-            if (duration > 0) {
-                target.coerceAtMost(duration)
-            } else {
-                target
-            }
-        )
+        val position = if (
+            duration != C.TIME_UNSET && duration > 0L
+        ) {
+            target.coerceAtMost(duration)
+        } else {
+            target
+        }
+
+        exo.seekTo(position)
 
         playerView.showController()
+        updateStatus()
     }
 
     private fun seekBackward() {
+
         val exo = player ?: return
 
-        val target = exo.currentPosition - SEEK_INTERVAL
+        if (!exo.isCurrentMediaItemSeekable) {
+            updateStatus()
+            playerView.showController()
+            return
+        }
 
-        exo.seekTo(
-            target.coerceAtLeast(0L)
-        )
+        val target =
+            (exo.currentPosition - SEEK_INTERVAL).coerceAtLeast(0L)
+
+        exo.seekTo(target)
 
         playerView.showController()
+        updateStatus()
     }
 
     override fun onStop() {
