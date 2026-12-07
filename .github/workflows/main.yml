@@ -12,7 +12,7 @@ permissions:
 
 jobs:
   build:
-    name: Compile Android TV Player
+    name: Compile Segovia TV Player
     runs-on: ubuntu-22.04
 
     env:
@@ -20,52 +20,33 @@ jobs:
       ANDROID_SDK_ROOT: /usr/local/lib/android/sdk
 
     steps:
-      # 1. Descargar repositorio
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      # 2. Instalar Java 17
       - name: Set up JDK 17
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
 
-      # 3. Localizar Android SDK
       - name: Locate Android SDK
         shell: bash
         run: |
-          echo "ANDROID_HOME=$ANDROID_HOME"
-
-          if [ ! -d "$ANDROID_HOME" ]; then
-            echo "ERROR: Android SDK directory not found"
-            exit 1
-          fi
-
           SDKMANAGER=$(find "$ANDROID_HOME/cmdline-tools" \
             -type f -name sdkmanager 2>/dev/null \
             | sort -V | tail -n 1)
 
           if [ -z "$SDKMANAGER" ]; then
             echo "ERROR: sdkmanager not found"
-            find "$ANDROID_HOME" -maxdepth 4 -type f
             exit 1
           fi
 
           echo "SDKMANAGER=$SDKMANAGER" >> "$GITHUB_ENV"
+
           echo "$(dirname "$SDKMANAGER")" >> "$GITHUB_PATH"
 
-          echo "SDK Manager encontrado:"
-          echo "$SDKMANAGER"
-
-          "$SDKMANAGER" --version
-
-      # 4. Instalar componentes Android
       - name: Install Android SDK components
-        shell: bash
         run: |
-          set -e
-
           yes | "$SDKMANAGER" --licenses || true
 
           "$SDKMANAGER" \
@@ -73,58 +54,72 @@ jobs:
             "platforms;android-35" \
             "build-tools;35.0.0"
 
-          echo "Android SDK instalado correctamente"
-
-      # 5. Configurar Gradle
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
 
-      # 6. Verificar entorno
-      - name: Verify build environment
+      - name: Locate project automatically
+        shell: bash
         run: |
-          java -version
-          gradle --version
-          "$SDKMANAGER" --list_installed
+          PROJECT_DIR=""
 
-      # 7. Comprobar estructura del proyecto
-      - name: Verify project files
+          while IFS= read -r FILE; do
+            DIR=$(dirname "$FILE")
+
+            if [ -f "$DIR/app/build.gradle" ] && \
+               [ -f "$DIR/app/src/main/AndroidManifest.xml" ]; then
+              PROJECT_DIR="$DIR"
+              break
+            fi
+          done < <(find . -name settings.gradle \
+            -not -path './.git/*' \
+            -not -path './.gradle/*')
+
+          if [ -z "$PROJECT_DIR" ]; then
+            echo "ERROR: Android project not found"
+            echo "Repository contents:"
+            find . -maxdepth 5 -type f | head -200
+            exit 1
+          fi
+
+          echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
+
+          echo "Project found: $PROJECT_DIR"
+          ls -la "$PROJECT_DIR"
+
+      - name: Verify Android project
         run: |
-          test -f settings.gradle
-          test -f build.gradle
-          test -f app/build.gradle
-          test -f app/src/main/AndroidManifest.xml
-          test -f app/src/main/java/com/segovia/player/MainActivity.kt
-          test -f app/src/main/java/com/segovia/player/PlayerActivity.kt
+          test -f "$PROJECT_DIR/settings.gradle"
+          test -f "$PROJECT_DIR/build.gradle"
+          test -f "$PROJECT_DIR/app/build.gradle"
+          test -f "$PROJECT_DIR/app/src/main/AndroidManifest.xml"
 
-          echo "Estructura del proyecto correcta"
+          echo "Android project structure verified"
 
-      # 8. Compilar APK ARM64
-      - name: Build Segovia TV Player
+      - name: Build ARM64 APK
         run: |
           gradle --no-daemon \
             --stacktrace \
+            -p "$PROJECT_DIR" \
             :app:assembleDebug
 
-      # 9. Verificar APK
       - name: Verify APK
         run: |
-          APK="app/build/outputs/apk/debug/app-debug.apk"
+          APK="$PROJECT_DIR/app/build/outputs/apk/debug/app-debug.apk"
 
           if [ ! -f "$APK" ]; then
-            echo "ERROR: APK not generated"
+            echo "ERROR: APK was not generated"
             exit 1
           fi
 
           ls -lh "$APK"
 
-      # 10. Publicar APK
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
           name: SegoviaTVPlayer-ARM64-debug
-          path: app/build/outputs/apk/debug/app-debug.apk
+          path: ${{ env.PROJECT_DIR }}/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
           retention-days: 14
           
