@@ -925,7 +925,7 @@ public class MatroskaExtractor implements Extractor {
         if (!blockHasReferenceBlock
             && indexedTrack != null
             && (indexedTrack.type == TRACK_TYPE_VIDEO || indexedTrack.type == TRACK_TYPE_AUDIO)) {
-          addVlcStyleSeekPoint(blockTimeUs, clusterElementPosition);
+          addVlcStyleSeekPoint(blockTimeUs, clusterElementPosition, indexedTrack.type);
         }
 
         // Commit sample metadata.
@@ -1480,7 +1480,7 @@ public class MatroskaExtractor implements Extractor {
                   || (id == ID_SIMPLE_BLOCK && (scratch.getData()[2] & 0x80) == 0x80);
           blockFlags = isKeyframe ? C.BUFFER_FLAG_KEY_FRAME : 0;
           if (isKeyframe && (track.type == TRACK_TYPE_VIDEO || track.type == TRACK_TYPE_AUDIO)) {
-            addVlcStyleSeekPoint(blockTimeUs, clusterElementPosition);
+            addVlcStyleSeekPoint(blockTimeUs, clusterElementPosition, track.type);
           }
           blockState = BLOCK_STATE_DATA;
           blockSampleIndex = 0;
@@ -1993,8 +1993,15 @@ public class MatroskaExtractor implements Extractor {
     return 8;
   }
 
-  private void addVlcStyleSeekPoint(long timeUs, long clusterPosition) {
-    if (vlcStyleSeekMap == null
+  private void addVlcStyleSeekPoint(long timeUs, long clusterPosition, int trackType) {
+    // MPV's Matroska index is track-aware: prefer video keyframes for video playback and
+    // use audio packets only for audio-only files. Mixing audio timestamps into a video seek
+    // index can select a Cluster that is earlier than the nearest usable video keyframe.
+    if (trackType == TRACK_TYPE_AUDIO && hasVideoTrack()) {
+      return;
+    }
+    if (trackType != TRACK_TYPE_VIDEO && trackType != TRACK_TYPE_AUDIO
+        || vlcStyleSeekMap == null
         || timeUs == C.TIME_UNSET
         || timeUs < 0
         || (durationUs != C.TIME_UNSET && timeUs > durationUs)
@@ -2008,8 +2015,18 @@ public class MatroskaExtractor implements Extractor {
     }
     vlcStyleSeekMap.addSeekPoint(timeUs, clusterPosition);
     Log.i(TAG, "INDEX_DIAG_VLC_POINT timeUs=" + timeUs
-        + " timeMs=" + (timeUs / 1000) + " clusterByte=" + clusterPosition);
+        + " timeMs=" + (timeUs / 1000) + " clusterByte=" + clusterPosition
+        + " trackType=" + (trackType == TRACK_TYPE_VIDEO ? "VIDEO" : "AUDIO"));
     lastIndexedClusterPosition = clusterPosition;
+  }
+
+  private boolean hasVideoTrack() {
+    for (int i = 0; i < tracks.size(); i++) {
+      if (tracks.valueAt(i).type == TRACK_TYPE_VIDEO) {
+        return true;
+      }
+    }
+    return false;
   }
 
   /**
