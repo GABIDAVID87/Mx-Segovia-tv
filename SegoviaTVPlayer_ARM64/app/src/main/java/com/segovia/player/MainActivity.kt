@@ -2,6 +2,9 @@ package com.segovia.player
 
 import android.app.Activity
 import android.content.Intent
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.widget.Toast
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.StateListDrawable
@@ -25,9 +28,12 @@ class MainActivity : Activity() {
     private lateinit var urlInput: EditText
     private lateinit var report: TextView
     private lateinit var playButton: Button
+    private lateinit var crashInfo: TextView
+    private lateinit var copyErrorButton: Button
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        CrashLog.install(this)
 
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -60,6 +66,21 @@ class MainActivity : Activity() {
             setTextColor(blue)
             setPadding(0, 8, 0, 24)
         })
+
+        crashInfo = TextView(this).apply {
+            textSize = 13f
+            setTextColor(Color.rgb(255, 210, 120))
+            setPadding(0, 18, 0, 4)
+            isFocusable = false
+        }
+        content.addView(crashInfo)
+
+        copyErrorButton = makeButton("COPIAR ÚLTIMO ERROR", Color.rgb(160, 65, 45)) {
+            if (!CrashLog.copy(this)) {
+                Toast.makeText(this, "Todavía no hay errores guardados", Toast.LENGTH_SHORT).show()
+            }
+        }
+        content.addView(copyErrorButton)
 
         content.addView(TextView(this).apply {
             text = "URL del video (HTTP/HTTPS)"
@@ -135,11 +156,34 @@ class MainActivity : Activity() {
         setContentView(root)
 
         report.text = DeviceDiagnostics.createShortReport(this)
+        refreshCrashPanel()
 
         // Al abrir la aplicación, el control remoto comienza
         // sobre el botón REPRODUCIR.
         playButton.post {
             playButton.requestFocus()
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (::crashInfo.isInitialized) refreshCrashPanel()
+    }
+
+    private fun refreshCrashPanel() {
+        val savedError = CrashLog.read(this)
+        if (savedError.isNullOrBlank()) {
+            crashInfo.text = "No hay errores guardados."
+            copyErrorButton.isEnabled = false
+            copyErrorButton.alpha = 0.5f
+        } else {
+            val firstDetails = savedError.lineSequence()
+                .filter { it.isNotBlank() }
+                .take(6)
+                .joinToString("\n")
+            crashInfo.text = "ÚLTIMO ERROR GUARDADO\n$firstDetails\n\nEl informe completo está listo para copiar."
+            copyErrorButton.isEnabled = true
+            copyErrorButton.alpha = 1f
         }
     }
 
