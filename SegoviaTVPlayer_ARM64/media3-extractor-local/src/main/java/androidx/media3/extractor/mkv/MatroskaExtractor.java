@@ -577,6 +577,11 @@ public class MatroskaExtractor implements Extractor {
   @CallSuper
   @Override
   public void seek(long position, long timeUs) {
+    Log.i(TAG, "INDEX_DIAG_EXTRACTOR_SEEK targetUs=" + timeUs
+        + " targetMs=" + (timeUs == C.TIME_UNSET ? C.TIME_UNSET : timeUs / 1000)
+        + " bytePosition=" + position + " segmentPosition=" + segmentContentPosition
+        + " segmentSize=" + segmentContentSize + " cuesPosition=" + cuesContentPosition
+        + " mapType=" + (vlcStyleSeekMap != null ? "VLC_STYLE" : (sentSeekMap ? "CUES_OR_OTHER" : "NOT_READY")));
     // A seek restarts the EBML reader at the exact byte offset selected by the SeekMap.
     // This is especially important for unknown-size Clusters: their seek point is the first
     // child (normally Timecode), so the Cluster header will not be read again after the seek.
@@ -787,6 +792,9 @@ public class MatroskaExtractor implements Extractor {
             contentSize >= 0
                 ? contentPosition - ID_CLUSTER_HEADER_LENGTH - getEbmlSizeLength(contentSize)
                 : contentPosition;
+        Log.i(TAG, "INDEX_DIAG_CLUSTER_HEADER bytePosition=" + clusterElementPosition
+            + " contentPosition=" + contentPosition + " contentSize=" + contentSize
+            + " priorClusterTimeUs=" + clusterTimecodeUs);
         if (!sentSeekMap) {
           // Prefer the native Cues index when the Segment SeekHead tells us where it is.
           if (seekForCuesEnabled && cuesContentPosition != C.INDEX_UNSET) {
@@ -852,8 +860,11 @@ public class MatroskaExtractor implements Extractor {
         if (!sentSeekMap) {
           // First try the Matroska Cues index, which is the most accurate seek map.
           SeekMap cuesSeekMap = buildSeekMap(cueTimesUs, cueClusterPositions);
+          Log.i(TAG, "INDEX_DIAG_CUES_MAP seekable=" + cuesSeekMap.isSeekable()
+              + " durationUs=" + durationUs
+              + " cueCount=" + (cueTimesUs == null ? -1 : cueTimesUs.size()));
           if (cuesSeekMap.isSeekable()) {
-            extractorOutput.seekMap(cuesSeekMap);
+            extractorOutput.seekMap(new DiagnosticSeekMap(cuesSeekMap));
           } else {
             // Some MKV files advertise Cues in SeekHead but the Cues data is empty,
             // incomplete, or unusable. Do not publish Unseekable permanently: use the
@@ -1079,6 +1090,8 @@ public class MatroskaExtractor implements Extractor {
       case ID_CUE_TIME:
         assertInCues(id);
         cueTimesUs.add(scaleTimecodeToUs(value));
+        Log.i(TAG, "INDEX_DIAG_CUE_TIME timeUs=" + scaleTimecodeToUs(value)
+            + " timeMs=" + (scaleTimecodeToUs(value) / 1000));
         break;
       case ID_CUE_CLUSTER_POSITION:
         if (!seenClusterPositionForCurrentCuePoint) {
@@ -1087,11 +1100,17 @@ public class MatroskaExtractor implements Extractor {
           // CueTrackPositions within a single CuePoint. In such a case, ignore all but the first
           // one (since the cluster position will be quite close for all the tracks).
           cueClusterPositions.add(value);
+          Log.i(TAG, "INDEX_DIAG_CUE_POSITION relativeByte=" + value
+              + " absoluteByte=" + (segmentContentPosition == C.INDEX_UNSET
+                  ? C.INDEX_UNSET : segmentContentPosition + value));
           seenClusterPositionForCurrentCuePoint = true;
         }
         break;
       case ID_TIME_CODE:
         clusterTimecodeUs = scaleTimecodeToUs(value);
+        Log.i(TAG, "INDEX_DIAG_CLUSTER_TIMECODE timeUs=" + clusterTimecodeUs
+            + " timeMs=" + (clusterTimecodeUs / 1000)
+            + " clusterByte=" + clusterElementPosition);
         break;
       case ID_BLOCK_DURATION:
         blockDurationUs = scaleTimecodeToUs(value);
@@ -1950,6 +1969,8 @@ public class MatroskaExtractor implements Extractor {
       return;
     }
     vlcStyleSeekMap.addSeekPoint(timeUs, clusterPosition);
+    Log.i(TAG, "INDEX_DIAG_VLC_POINT timeUs=" + timeUs
+        + " timeMs=" + (timeUs / 1000) + " clusterByte=" + clusterPosition);
     lastIndexedClusterPosition = clusterPosition;
   }
 
@@ -2010,7 +2031,49 @@ public class MatroskaExtractor implements Extractor {
       }
       // Start from the preceding indexed Cluster. Choosing a later Cluster merely because
       // its timestamp is closer can skip reference frames required to decode the target.
-      return new SeekPoints(seekPoints.get(floorIndex));
+      SeekPoint selected = seekPoints.get(floorIndex);
+      Log.i(TAG, "INDEX_DIAG_VLC_SELECT targetUs=" + timeUs
+          + " targetMs=" + (timeUs / 1000) + " pointCount=" + seekPoints.size()
+          + " selectedTimeUs=" + selected.timeUs
+          + " selectedTimeMs=" + (selected.timeUs / 1000)
+          + " selectedByte=" + selected.position
+          + " nextPoint=" + (floorIndex + 1 < seekPoints.size()
+              ? (seekPoints.get(floorIndex + 1).timeUs + "@" + seekPoints.get(floorIndex + 1).position)
+              : "NONE"));
+      return new SeekPoints(selected);
+    }
+  }
+
+  /** Logs the exact seek point returned by the Matroska Cues-based SeekMap. */
+  private final class DiagnosticSeekMap implements SeekMap {
+    private final SeekMap delegate;
+
+    DiagnosticSeekMap(SeekMap delegate) {
+      this.delegate = delegate;
+    }
+
+    @Override
+    public boolean isSeekable() {
+      return delegate.isSeekable();
+    }
+
+    @Override
+    public long getDurationUs() {
+      return delegate.getDurationUs();
+    }
+
+    @Override
+    public SeekPoints getSeekPoints(long timeUs) {
+      SeekPoints points = delegate.getSeekPoints(timeUs);
+      Log.i(TAG, "INDEX_DIAG_CUES_SELECT targetUs=" + timeUs
+          + " targetMs=" + (timeUs / 1000)
+          + " firstTimeUs=" + points.first.timeUs
+          + " firstTimeMs=" + (points.first.timeUs / 1000)
+          + " firstByte=" + points.first.position
+          + " secondTimeUs=" + points.second.timeUs
+          + " secondTimeMs=" + (points.second.timeUs / 1000)
+          + " secondByte=" + points.second.position);
+      return points;
     }
   }
 
