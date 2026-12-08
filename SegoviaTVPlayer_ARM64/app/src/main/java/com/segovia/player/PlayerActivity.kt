@@ -89,6 +89,7 @@ class PlayerActivity : Activity() {
         player = exo
         playerView.player = exo
 
+        CrashLog.clearDiagnostics(this)
         CrashLog.appendDiagnostic(
             this,
             "PLAYER_START url=${safeUri(Uri.parse(url))}"
