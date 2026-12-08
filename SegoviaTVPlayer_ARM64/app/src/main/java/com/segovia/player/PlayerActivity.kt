@@ -139,6 +139,7 @@ class PlayerActivity : Activity() {
                     "${error.message ?: "Sin detalles"}"
 
                 status.visibility = View.VISIBLE
+                CrashLog.savePlaybackError(this@PlayerActivity, error)
             }
         })
 
