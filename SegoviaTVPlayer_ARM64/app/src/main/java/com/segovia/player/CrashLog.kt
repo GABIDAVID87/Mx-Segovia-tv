@@ -19,6 +19,7 @@ import kotlin.system.exitProcess
 object CrashLog {
     private const val PREFS = "segovia_crash_log"
     private const val KEY_LAST_ERROR = "last_error"
+    private const val KEY_DIAGNOSTICS = "playback_diagnostics"
     @Volatile private var installed = false
 
     fun install(context: Context) {
@@ -50,12 +51,20 @@ object CrashLog {
     }
 
     @Synchronized
+    fun clearDiagnostics(context: Context) {
+        context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit()
+            .remove(KEY_DIAGNOSTICS)
+            .commit()
+    }
+
+    @Synchronized
     fun appendDiagnostic(context: Context, message: String) {
         val prefs = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         val date = SimpleDateFormat("HH:mm:ss.SSS", Locale.getDefault()).format(Date())
-        val previous = prefs.getString(KEY_LAST_ERROR, null).orEmpty()
+        val previous = prefs.getString(KEY_DIAGNOSTICS, null).orEmpty()
         val updated = (previous + "\n[$date] $message").takeLast(18000)
-        prefs.edit().putString(KEY_LAST_ERROR, updated).commit()
+        prefs.edit().putString(KEY_DIAGNOSTICS, updated).commit()
     }
 
     fun read(context: Context): String? =
@@ -75,6 +84,8 @@ object CrashLog {
         val writer = StringWriter()
         throwable.printStackTrace(PrintWriter(writer))
         val date = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault()).format(Date())
+        val diagnostics = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getString(KEY_DIAGNOSTICS, null)
         val report = buildString {
             appendLine("=== SEGOVIA TV PLAYER - INFORME DE ERROR ===")
             appendLine("Fecha: $date")
@@ -84,6 +95,11 @@ object CrashLog {
             appendLine("Android: ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})")
             appendLine()
             append(writer.toString())
+            if (!diagnostics.isNullOrBlank()) {
+                appendLine()
+                appendLine("=== DIAGNÓSTICO DE REPRODUCCIÓN ===")
+                appendLine(diagnostics)
+            }
         }
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             .edit()
