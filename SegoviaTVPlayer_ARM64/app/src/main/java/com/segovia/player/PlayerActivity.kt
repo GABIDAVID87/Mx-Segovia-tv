@@ -92,9 +92,9 @@ class PlayerActivity : Activity() {
         initializePlayer(url)
     }
 
+    @OptIn(UnstableApi::class)
     private fun initializePlayer(url: String) {
         val httpFactory = DefaultHttpDataSource.Factory()
-            .setAllowCrossProtocolRedirects(true)
             .setTransferListener(object : TransferListener {
                 override fun onTransferInitializing(
                     source: DataSource,
