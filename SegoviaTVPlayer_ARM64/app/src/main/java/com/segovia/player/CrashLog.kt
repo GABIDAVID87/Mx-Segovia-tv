@@ -90,12 +90,38 @@ object CrashLog {
             logProcess = Runtime.getRuntime().exec(
                 arrayOf("logcat", "-d", "-v", "time", "-s", "MatroskaExtractor:I")
             )
-            val lines = logProcess.inputStream.bufferedReader().useLines { sequence ->
-                sequence.filter { it.contains("INDEX_DIAG_") }
-                    .toList()
-                    .takeLast(220)
+            val allLines = logProcess.inputStream.bufferedReader().useLines { sequence ->
+                sequence.filter { it.contains("INDEX_DIAG_") }.toList()
             }
-            lines.joinToString("\n").takeLast(18000).ifBlank { null }
+            if (allLines.isEmpty()) return null
+
+            // Keep seek/index decisions first; Cluster traces are supporting context.
+            val priorityMarkers = listOf(
+                "INDEX_DIAG_EXTRACTOR_SEEK",
+                "INDEX_DIAG_CUES_SELECT",
+                "INDEX_DIAG_CUES_MAP",
+                "INDEX_DIAG_VLC_SELECT",
+                "INDEX_DIAG_CUE_POSITION",
+                "INDEX_DIAG_CUE_TIME"
+            )
+            val priority = allLines.filter { line ->
+                priorityMarkers.any { marker -> line.contains(marker) }
+            }.takeLast(70)
+            val clusterContext = allLines.filter { line ->
+                line.contains("INDEX_DIAG_CLUSTER_HEADER") ||
+                    line.contains("INDEX_DIAG_CLUSTER_TIMECODE") ||
+                    line.contains("INDEX_DIAG_VLC_POINT")
+            }.takeLast(14)
+
+            val selected = (priority + clusterContext).distinct()
+            val result = if (selected.isNotEmpty()) {
+                // Restore the original log order after selecting the useful records.
+                val selectedSet = selected.toHashSet()
+                allLines.filter { it in selectedSet }
+            } else {
+                allLines.takeLast(24)
+            }
+            result.joinToString("\n").takeLast(6500).ifBlank { null }
         } catch (error: Exception) {
             "INDEX_DIAG_CAPTURE_ERROR=${error.javaClass.simpleName}:${error.message}"
         } finally {
@@ -118,11 +144,11 @@ object CrashLog {
             appendLine("Dispositivo: ${Build.MANUFACTURER} ${Build.MODEL}")
             appendLine("Android: ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})")
             appendLine()
-            append(writer.toString())
+            append(writer.toString().take(2200))
             if (!diagnostics.isNullOrBlank()) {
                 appendLine()
                 appendLine("=== DIAGNÓSTICO DE REPRODUCCIÓN ===")
-                appendLine(diagnostics)
+                appendLine(diagnostics.takeLast(3500))
             }
             if (!indexDiagnostics.isNullOrBlank()) {
                 appendLine()
