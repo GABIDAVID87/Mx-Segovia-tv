@@ -244,8 +244,11 @@ public class MatroskaExtractor implements Extractor {
   private static final int ID_CONTENT_ENCRYPTION_AES_SETTINGS = 0x47E7;
   private static final int ID_CONTENT_ENCRYPTION_AES_SETTINGS_CIPHER_MODE = 0x47E8;
   private static final int ID_CUES = 0x1C53BB6B;
-  // Maximum tail region inspected when SeekHead does not announce the Cues element.
-  private static final int CUES_TAIL_SCAN_BYTES = 16 * 1024 * 1024;
+  // Search the final 128 MiB in bounded 16 MiB windows when SeekHead omits Cues.
+  // Windows overlap so a Cues element near a boundary can still be validated in full.
+  private static final int CUES_TAIL_SCAN_CHUNK_BYTES = 16 * 1024 * 1024;
+  private static final int CUES_TAIL_SCAN_MAX_BYTES = 128 * 1024 * 1024;
+  private static final int CUES_TAIL_SCAN_OVERLAP_BYTES = 1024 * 1024;
   private static final int ID_CUE_POINT = 0xBB;
   private static final int ID_CUE_TIME = 0xB3;
   private static final int ID_CUE_TRACK_POSITIONS = 0xB7;
@@ -464,6 +467,8 @@ public class MatroskaExtractor implements Extractor {
   private boolean tailCuesScanPending;
   private boolean tailCuesScanInProgress;
   private boolean tailCuesScanAttempted;
+  private long tailCuesScanCursor = C.INDEX_UNSET;
+  private long tailCuesScanLowerBound = C.INDEX_UNSET;
   private long clusterTimecodeUs = C.TIME_UNSET;
   // Target timestamp for the current seek; used only to trace forward Cluster scanning.
   private long diagnosticSeekTargetUs = C.TIME_UNSET;
@@ -2185,16 +2190,22 @@ public class MatroskaExtractor implements Extractor {
       seekForCues = false;
       return true;
     }
-    // If SeekHead omitted Cues, inspect a bounded region at the end of the file.
+    // If SeekHead omitted Cues, scan the file tail backwards in bounded windows.
     if (tailCuesScanPending && inputLength != C.LENGTH_UNSET
         && inputLength > segmentContentPosition) {
       tailCuesScanPending = false;
       tailCuesScanAttempted = true;
       seekPositionAfterBuildingCues = currentPosition;
       tailCuesScanInProgress = true;
-      seekPosition.position = max(segmentContentPosition, inputLength - CUES_TAIL_SCAN_BYTES);
+      tailCuesScanCursor = inputLength;
+      tailCuesScanLowerBound =
+          max(segmentContentPosition, inputLength - CUES_TAIL_SCAN_MAX_BYTES);
+      seekPosition.position =
+          max(tailCuesScanLowerBound, inputLength - CUES_TAIL_SCAN_CHUNK_BYTES);
       Log.i(TAG, "INDEX_DIAG_CUES_TAIL_SCAN start=" + seekPosition.position
-          + " length=" + inputLength);
+          + " length=" + inputLength
+          + " lowerBound=" + tailCuesScanLowerBound
+          + " chunkBytes=" + CUES_TAIL_SCAN_CHUNK_BYTES);
       return true;
     }
     // Return to the saved parser position after Cues have been parsed, or after an unsuccessful
@@ -2208,75 +2219,229 @@ public class MatroskaExtractor implements Extractor {
   }
 
   /**
-   * Reads a bounded tail region and locates a plausible Cues element. The regular EBML reader
-   * then parses the element and builds the actual seek map.
+   * Scans bounded windows near the end of the file. The scan is deliberately limited to avoid
+   * downloading a multi-gigabyte media file just to discover an optional index.
    */
   private int scanTailForCues(ExtractorInput input, PositionHolder seekPosition)
       throws IOException {
-    long remaining = input.getLength() - input.getPosition();
-    if (remaining <= 0 || remaining > CUES_TAIL_SCAN_BYTES) {
+    long currentPosition = input.getPosition();
+    long remaining = tailCuesScanCursor - currentPosition;
+    if (remaining <= 0 || remaining > CUES_TAIL_SCAN_CHUNK_BYTES + CUES_TAIL_SCAN_OVERLAP_BYTES) {
+      return finishTailCuesScan(seekPosition, "invalid_range");
+    }
+
+    byte[] window = new byte[(int) remaining];
+    input.readFully(window, 0, window.length);
+    int candidate = findCuesElement(window);
+    if (candidate >= 0) {
+      long cuesPosition = currentPosition + candidate;
       tailCuesScanInProgress = false;
-      seekPosition.position = seekPositionAfterBuildingCues;
-      Log.w(TAG, "INDEX_DIAG_CUES_TAIL_SCAN no_data");
+      tailCuesScanCursor = C.INDEX_UNSET;
+      tailCuesScanLowerBound = C.INDEX_UNSET;
+      seekPosition.position = cuesPosition;
+      Log.i(TAG, "INDEX_DIAG_CUES_TAIL_SCAN found bytePosition=" + cuesPosition
+          + " windowStart=" + currentPosition + " windowBytes=" + window.length);
       return Extractor.RESULT_SEEK;
     }
-    byte[] tail = new byte[(int) remaining];
-    input.readFully(tail, 0, tail.length);
-    int candidate = findCuesElement(tail);
-    tailCuesScanInProgress = false;
-    if (candidate >= 0) {
-      seekPosition.position = input.getPosition() - tail.length + candidate;
-      Log.i(TAG, "INDEX_DIAG_CUES_TAIL_SCAN found bytePosition=" + seekPosition.position
-          + " tailOffset=" + candidate + " tailBytes=" + tail.length);
-    } else {
-      seekPosition.position = seekPositionAfterBuildingCues;
-      Log.w(TAG, "INDEX_DIAG_CUES_TAIL_SCAN not_found tailBytes=" + tail.length);
+
+    if (currentPosition > tailCuesScanLowerBound) {
+      long nextCursor = currentPosition + CUES_TAIL_SCAN_OVERLAP_BYTES;
+      long nextStart = max(tailCuesScanLowerBound, nextCursor - CUES_TAIL_SCAN_CHUNK_BYTES);
+      if (nextStart < currentPosition) {
+        tailCuesScanCursor = nextCursor;
+        seekPosition.position = nextStart;
+        Log.i(TAG, "INDEX_DIAG_CUES_TAIL_SCAN continue nextStart=" + nextStart
+            + " nextEnd=" + nextCursor);
+        return Extractor.RESULT_SEEK;
+      }
     }
+    Log.w(TAG, "INDEX_DIAG_CUES_TAIL_SCAN not_found scannedFrom=" + tailCuesScanLowerBound
+        + " scannedTo=" + input.getLength());
+    return finishTailCuesScan(seekPosition, "not_found");
+  }
+
+  private int finishTailCuesScan(PositionHolder seekPosition, String reason) {
+    tailCuesScanInProgress = false;
+    tailCuesScanCursor = C.INDEX_UNSET;
+    tailCuesScanLowerBound = C.INDEX_UNSET;
+    seekPosition.position = seekPositionAfterBuildingCues;
+    Log.w(TAG, "INDEX_DIAG_CUES_TAIL_SCAN finish reason=" + reason
+        + " returnPosition=" + seekPositionAfterBuildingCues);
     return Extractor.RESULT_SEEK;
   }
 
-  /** Finds a Cues element with a valid EBML size and the expected Cue child identifiers. */
+  /**
+   * Finds a Cues element and validates its EBML hierarchy, rather than merely finding cue-related
+   * byte values somewhere in the payload.
+   */
   private static int findCuesElement(byte[] data) {
     for (int i = data.length - 6; i >= 0; i--) {
       if ((data[i] & 0xFF) != 0x1C || (data[i + 1] & 0xFF) != 0x53
           || (data[i + 2] & 0xFF) != 0xBB || (data[i + 3] & 0xFF) != 0x6B) {
         continue;
       }
-      int firstSizeByte = data[i + 4] & 0xFF;
-      int sizeLength = 1;
-      int mask = 0x80;
-      while (sizeLength <= 8 && (firstSizeByte & mask) == 0) {
-        mask >>>= 1;
-        sizeLength++;
-      }
-      if (sizeLength > 8 || i + 4 + sizeLength > data.length) {
+      int sizeLength = getEbmlVarintLength(data[i + 4]);
+      if (sizeLength <= 0 || i + 4 + sizeLength > data.length) {
         continue;
       }
-      long payloadSize = firstSizeByte & (mask - 1);
-      for (int j = 1; j < sizeLength; j++) {
-        payloadSize = (payloadSize << 8) | (data[i + 4 + j] & 0xFFL);
-      }
+      long payloadSize = readEbmlSize(data, i + 4, sizeLength);
       int payloadStart = i + 4 + sizeLength;
-      if (payloadSize < 8 || payloadSize > data.length - payloadStart) {
+      if (payloadSize < 1 || payloadSize > data.length - payloadStart) {
         continue;
       }
       int payloadEnd = payloadStart + (int) payloadSize;
-      if (containsByte(data, payloadStart, payloadEnd, (byte) 0xBB)
-          && containsByte(data, payloadStart, payloadEnd, (byte) 0xB3)
-          && containsByte(data, payloadStart, payloadEnd, (byte) 0xF1)) {
+      if (isValidCuesPayload(data, payloadStart, payloadEnd)) {
         return i;
       }
     }
     return -1;
   }
 
-  private static boolean containsByte(byte[] data, int start, int end, byte value) {
-    for (int i = start; i < end; i++) {
-      if (data[i] == value) {
-        return true;
+  private static boolean isValidCuesPayload(byte[] data, int start, int end) {
+    int position = start;
+    int cuePointCount = 0;
+    while (position < end) {
+      int idLength = getEbmlVarintLength(data[position]);
+      if (idLength <= 0 || idLength > 4 || position + idLength >= end) {
+        return false;
       }
+      long id = readEbmlId(data, position, idLength);
+      int sizeOffset = position + idLength;
+      int sizeLength = getEbmlVarintLength(data[sizeOffset]);
+      if (sizeLength <= 0 || sizeOffset + sizeLength > end) {
+        return false;
+      }
+      long size = readEbmlSize(data, sizeOffset, sizeLength);
+      int payloadStart = sizeOffset + sizeLength;
+      if (size < 0 || size > end - payloadStart) {
+        return false;
+      }
+      int payloadEnd = payloadStart + (int) size;
+      if (id == ID_CUE_POINT) {
+        if (!isValidCuePoint(data, payloadStart, payloadEnd)) {
+          return false;
+        }
+        cuePointCount++;
+      } else if (id != 0xBF && id != 0xEC) {
+        return false;
+      }
+      position = payloadEnd;
     }
-    return false;
+    return position == end && cuePointCount > 0;
+  }
+
+  private static boolean isValidCuePoint(byte[] data, int start, int end) {
+    int position = start;
+    boolean hasCueTime = false;
+    boolean hasTrackPosition = false;
+    while (position < end) {
+      int idLength = getEbmlVarintLength(data[position]);
+      if (idLength <= 0 || idLength > 4 || position + idLength >= end) {
+        return false;
+      }
+      long id = readEbmlId(data, position, idLength);
+      int sizeOffset = position + idLength;
+      int sizeLength = getEbmlVarintLength(data[sizeOffset]);
+      if (sizeLength <= 0 || sizeOffset + sizeLength > end) {
+        return false;
+      }
+      long size = readEbmlSize(data, sizeOffset, sizeLength);
+      int payloadStart = sizeOffset + sizeLength;
+      if (size < 0 || size > end - payloadStart) {
+        return false;
+      }
+      int payloadEnd = payloadStart + (int) size;
+      if (id == ID_CUE_TIME) {
+        hasCueTime = size > 0 && size <= 8;
+      } else if (id == ID_CUE_TRACK_POSITIONS) {
+        if (!isValidCueTrackPositions(data, payloadStart, payloadEnd)) {
+          return false;
+        }
+        hasTrackPosition = true;
+      } else if (id != 0xBF && id != 0xEC) {
+        return false;
+      }
+      position = payloadEnd;
+    }
+    return position == end && hasCueTime && hasTrackPosition;
+  }
+
+  private static boolean isValidCueTrackPositions(byte[] data, int start, int end) {
+    int position = start;
+    boolean hasTrack = false;
+    boolean hasClusterPosition = false;
+    while (position < end) {
+      int idLength = getEbmlVarintLength(data[position]);
+      if (idLength <= 0 || idLength > 4 || position + idLength >= end) {
+        return false;
+      }
+      long id = readEbmlId(data, position, idLength);
+      int sizeOffset = position + idLength;
+      int sizeLength = getEbmlVarintLength(data[sizeOffset]);
+      if (sizeLength <= 0 || sizeOffset + sizeLength > end) {
+        return false;
+      }
+      long size = readEbmlSize(data, sizeOffset, sizeLength);
+      int payloadStart = sizeOffset + sizeLength;
+      if (size < 0 || size > end - payloadStart) {
+        return false;
+      }
+      int payloadEnd = payloadStart + (int) size;
+      if (id == 0xF7 || id == ID_CUE_CLUSTER_POSITION) {
+        if (size <= 0 || size > 8 || readEbmlUnsignedInteger(data, payloadStart, (int) size) < 0) {
+          return false;
+        }
+        if (id == 0xF7) {
+          hasTrack = true;
+        } else {
+          hasClusterPosition = true;
+        }
+      } else if (id != 0xF0 && id != 0xB2 && id != 0x5378 && id != 0xEA
+          && id != 0xDB && id != 0xBF && id != 0xEC) {
+        return false;
+      }
+      position = payloadEnd;
+    }
+    return position == end && hasTrack && hasClusterPosition;
+  }
+
+  private static int getEbmlVarintLength(byte firstByte) {
+    int value = firstByte & 0xFF;
+    int mask = 0x80;
+    for (int length = 1; length <= 8; length++) {
+      if ((value & mask) != 0) {
+        return length;
+      }
+      mask >>>= 1;
+    }
+    return -1;
+  }
+
+  private static long readEbmlId(byte[] data, int offset, int length) {
+    long value = 0;
+    for (int i = 0; i < length; i++) {
+      value = (value << 8) | (data[offset + i] & 0xFFL);
+    }
+    return value;
+  }
+
+  private static long readEbmlSize(byte[] data, int offset, int length) {
+    int firstByte = data[offset] & 0xFF;
+    int marker = 1 << (8 - length);
+    long value = firstByte & (marker - 1);
+    for (int i = 1; i < length; i++) {
+      value = (value << 8) | (data[offset + i] & 0xFFL);
+    }
+    long unknownSize = (1L << (7 * length)) - 1;
+    return value == unknownSize ? -1 : value;
+  }
+
+  private static long readEbmlUnsignedInteger(byte[] data, int offset, int length) {
+    long value = 0;
+    for (int i = 0; i < length; i++) {
+      value = (value << 8) | (data[offset + i] & 0xFFL);
+    }
+    return value;
   }
 
   private long scaleTimecodeToUs(long unscaledTimecode) throws ParserException {
