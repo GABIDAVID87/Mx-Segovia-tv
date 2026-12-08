@@ -764,18 +764,16 @@ public class MatroskaExtractor implements Extractor {
         seenClusterPositionForCurrentCuePoint = false;
         break;
       case ID_CLUSTER:
-        // VLC's Matroska demuxer can build seek points from Cluster/keyframe positions even when
-        // the file has no usable Cues. Keep the Cluster's EBML element position so that a later
-        // seek starts at the Cluster header, not at its Timecode child.
-        // For a Cluster with a known size, the EBML size VINT length can be derived exactly.
-        // For an unknown-size Cluster, the callback does not expose the size VINT length, so
-        // deriving the element start here would guess a byte offset. Do not index an uncertain
-        // position: seeking to a guessed offset can restart the EBML parser in the middle of a
-        // Cluster header and terminate playback.
+        // Keep a safe byte position for seeking to this Cluster.
+        // For a known-size Cluster, reconstruct the element start from its content position.
+        // For an unknown-size Cluster, DefaultEbmlReader immediately closes the Cluster master
+        // element and parses its children at the top level. Therefore contentPosition (the first
+        // child, normally Timecode) is a valid restart point and avoids guessing the size VINT
+        // length or returning SeekPoint.START for every seek.
         clusterElementPosition =
             contentSize >= 0
                 ? contentPosition - ID_CLUSTER_HEADER_LENGTH - getEbmlSizeLength(contentSize)
-                : C.INDEX_UNSET;
+                : contentPosition;
         if (!sentSeekMap) {
           // Prefer the native Cues index when the Segment SeekHead tells us where it is.
           if (seekForCuesEnabled && cuesContentPosition != C.INDEX_UNSET) {
