@@ -3,33 +3,199 @@ name: Build Segovia TV Player ARM64
 on:
   workflow_dispatch:
   push:
-    branches: [ main, master ]
+    branches:
+      - main
+      - master
+
+permissions:
+  contents: read
 
 jobs:
   build:
+    name: Compile Segovia TV Player with local Media3 extractor
     runs-on: ubuntu-22.04
+
+    env:
+      ANDROID_HOME: /usr/local/lib/android/sdk
+      ANDROID_SDK_ROOT: /usr/local/lib/android/sdk
+
     steps:
-      - name: Checkout
+      - name: Checkout repository
         uses: actions/checkout@v4
+
       - name: Set up JDK 17
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
-      - name: Install Android platform and build tools
+
+      - name: Locate Android SDK
+        shell: bash
         run: |
-          sdkmanager "platforms;android-35" "build-tools;35.0.0" "ndk;27.2.12479018"
+          SDKMANAGER=$(find "$ANDROID_HOME/cmdline-tools" \
+            -type f -name sdkmanager 2>/dev/null \
+            | sort -V | tail -n 1)
+
+          if [ -z "$SDKMANAGER" ]; then
+            echo "ERROR: sdkmanager not found"
+            exit 1
+          fi
+
+          echo "SDKMANAGER=$SDKMANAGER" >> "$GITHUB_ENV"
+          echo "$(dirname "$SDKMANAGER")" >> "$GITHUB_PATH"
+
+      - name: Install Android SDK components
+        run: |
+          yes | "$SDKMANAGER" --licenses || true
+          "$SDKMANAGER" \
+            "platform-tools" \
+            "platforms;android-35" \
+            "build-tools;35.0.0"
+
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
-      - name: Build debug APK (ARM64)
-        run: gradle --no-daemon :app:assembleDebug
+
+      - name: Locate Segovia TV Player project
+        shell: bash
+        run: |
+          PROJECT_DIR="SegoviaTVPlayer_ARM64"
+
+          if [ ! -f "$PROJECT_DIR/settings.gradle" ] || \
+             [ ! -f "$PROJECT_DIR/app/build.gradle" ]; then
+            echo "ERROR: No se encontró SegoviaTVPlayer_ARM64 en la raíz del repositorio."
+            echo "Contenido de la raíz:"
+            ls -la
+            exit 1
+          fi
+
+          echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
+          echo "Proyecto encontrado: $PROJECT_DIR"
+
+      - name: Extract local Media3 extractor source ZIP
+        shell: bash
+        run: |
+          ZIP="$PROJECT_DIR/media3-extractor-local-source.zip"
+
+          if [ ! -f "$ZIP" ]; then
+            echo "ERROR: No se encontró $ZIP"
+            echo "Archivos dentro del proyecto:"
+            find "$PROJECT_DIR" -maxdepth 2 -type f | sort
+            exit 1
+          fi
+
+          rm -rf "$PROJECT_DIR/media3-extractor-local"
+          unzip -q "$ZIP" -d "$PROJECT_DIR"
+
+          if [ ! -f "$PROJECT_DIR/media3-extractor-local/src/main/java/androidx/media3/extractor/mkv/MatroskaExtractor.java" ]; then
+            echo "ERROR: MatroskaExtractor.java no está en la ruta esperada después de extraer el ZIP."
+            find "$PROJECT_DIR/media3-extractor-local" -maxdepth 6 -type f | head -100
+            exit 1
+          fi
+
+          echo "Media3 extractor source extracted successfully."
+
+      - name: Configure Gradle to use local Media3 extractor
+        shell: bash
+        run: |
+          cat > "$PROJECT_DIR/settings.gradle" <<'GRADLE'
+          pluginManagement {
+              repositories {
+                  google()
+                  mavenCentral()
+                  gradlePluginPortal()
+              }
+          }
+
+          dependencyResolutionManagement {
+              repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+              repositories {
+                  google()
+                  mavenCentral()
+              }
+          }
+
+          rootProject.name = 'SegoviaTVPlayer'
+          include ':app'
+          include ':media3-extractor-local'
+          GRADLE
+
+          cat > "$PROJECT_DIR/build.gradle" <<'GRADLE'
+          plugins {
+              id 'com.android.application' version '8.7.3' apply false
+              id 'com.android.library' version '8.7.3' apply false
+              id 'org.jetbrains.kotlin.android' version '2.0.21' apply false
+          }
+          GRADLE
+
+          cat > "$PROJECT_DIR/app/build.gradle" <<'GRADLE'
+          plugins {
+              id 'com.android.application'
+              id 'org.jetbrains.kotlin.android'
+          }
+
+          android {
+              namespace 'com.segovia.player'
+              compileSdk 35
+
+              defaultConfig {
+                  applicationId 'com.segovia.player'
+                  minSdk 23
+                  targetSdk 28
+                  versionCode 1
+                  versionName '0.1.0-test'
+
+                  ndk {
+                      abiFilters 'arm64-v8a'
+                  }
+              }
+
+              compileOptions {
+                  sourceCompatibility JavaVersion.VERSION_17
+                  targetCompatibility JavaVersion.VERSION_17
+              }
+
+              kotlinOptions {
+                  jvmTarget = '17'
+              }
+          }
+
+          dependencies {
+              implementation 'androidx.core:core-ktx:1.15.0'
+
+              implementation('androidx.media3:media3-exoplayer:1.5.1') {
+                  exclude group: 'androidx.media3', module: 'media3-extractor'
+              }
+
+              implementation 'androidx.media3:media3-ui:1.5.1'
+              implementation project(':media3-extractor-local')
+          }
+          GRADLE
+
+          echo "Gradle configured to compile against the local Media3 1.5.1 extractor."
+
+      - name: Build ARM64 APK
+        run: |
+          gradle --no-daemon \
+            --stacktrace \
+            -p "$PROJECT_DIR" \
+            :app:assembleDebug
+
+      - name: Verify APK
+        shell: bash
+        run: |
+          APK="$PROJECT_DIR/app/build/outputs/apk/debug/app-debug.apk"
+          if [ ! -f "$APK" ]; then
+            echo "ERROR: APK was not generated"
+            exit 1
+          fi
+          ls -lh "$APK"
+
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
           name: SegoviaTVPlayer-ARM64-debug
-          path: app/build/outputs/apk/debug/app-debug.apk
+          path: ${{ env.PROJECT_DIR }}/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
+          retention-days: 14
