@@ -2,3 +2,17 @@ plugins {
     id 'com.android.application' version '8.7.3' apply false
     id 'org.jetbrains.kotlin.android' version '2.0.21' apply false
 }
+
+
+// Keep every Media3 artifact on the same binary API.
+// A mixed Media3 version caused TrackOutput/SampleQueue AbstractMethodError at playback.
+allprojects {
+    configurations.configureEach {
+        resolutionStrategy.eachDependency { details ->
+            if (details.requested.group == 'androidx.media3') {
+                details.useVersion '1.5.1'
+                details.because 'All Media3 modules must use the same 1.5.1 TrackOutput API'
+            }
+        }
+    }
+}
