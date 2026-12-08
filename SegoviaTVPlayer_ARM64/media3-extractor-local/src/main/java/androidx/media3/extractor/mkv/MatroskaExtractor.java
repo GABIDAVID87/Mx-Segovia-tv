@@ -577,6 +577,19 @@ public class MatroskaExtractor implements Extractor {
   @CallSuper
   @Override
   public void seek(long position, long timeUs) {
+    // A seek restarts the EBML reader at the exact byte offset selected by the SeekMap.
+    // This is especially important for unknown-size Clusters: their seek point is the first
+    // child (normally Timecode), so the Cluster header will not be read again after the seek.
+    // Preserve that restart offset as the current Cluster position instead of reusing a stale
+    // Cluster position from before the seek.
+    clusterElementPosition =
+        segmentContentPosition != C.INDEX_UNSET
+                && position >= segmentContentPosition
+                && (segmentContentSize < 0
+                    || position - segmentContentPosition < segmentContentSize)
+            ? position
+            : C.INDEX_UNSET;
+    lastIndexedClusterPosition = clusterElementPosition;
     clusterTimecodeUs = C.TIME_UNSET;
     blockState = BLOCK_STATE_START;
     reader.reset();
@@ -1926,8 +1939,13 @@ public class MatroskaExtractor implements Extractor {
   private void addVlcStyleSeekPoint(long timeUs, long clusterPosition) {
     if (vlcStyleSeekMap == null
         || timeUs == C.TIME_UNSET
+        || timeUs < 0
+        || (durationUs != C.TIME_UNSET && timeUs > durationUs)
         || clusterPosition == C.INDEX_UNSET
-        || clusterPosition < 0
+        || segmentContentPosition == C.INDEX_UNSET
+        || clusterPosition < segmentContentPosition
+        || (segmentContentSize >= 0
+            && clusterPosition - segmentContentPosition >= segmentContentSize)
         || clusterPosition == lastIndexedClusterPosition) {
       return;
     }
@@ -1990,12 +2008,9 @@ public class MatroskaExtractor implements Extractor {
         }
         floorIndex = i;
       }
-      SeekPoint floor = seekPoints.get(floorIndex);
-      if (floor.timeUs >= timeUs || floorIndex == seekPoints.size() - 1) {
-        return new SeekPoints(floor);
-      }
-      SeekPoint ceiling = seekPoints.get(floorIndex + 1);
-      return new SeekPoints(floor, ceiling);
+      // Start from the preceding indexed Cluster. Choosing a later Cluster merely because
+      // its timestamp is closer can skip reference frames required to decode the target.
+      return new SeekPoints(seekPoints.get(floorIndex));
     }
   }
 
@@ -2037,8 +2052,12 @@ public class MatroskaExtractor implements Extractor {
     }
 
     // Calculate sizes and durations for the last valid index
+    // An unknown-size Segment has no reliable end offset. ChunkIndex uses the timestamps
+    // and offsets for seeking, so use a neutral size rather than storing a negative byte count.
     sizes[lastValidIndex] =
-        (int) (segmentContentPosition + segmentContentSize - offsets[lastValidIndex]);
+        segmentContentSize >= 0
+            ? (int) (segmentContentPosition + segmentContentSize - offsets[lastValidIndex])
+            : 0;
     durationsUs[lastValidIndex] = durationUs - timesUs[lastValidIndex];
 
     // If the last valid index is not the last cue point, truncate the arrays
