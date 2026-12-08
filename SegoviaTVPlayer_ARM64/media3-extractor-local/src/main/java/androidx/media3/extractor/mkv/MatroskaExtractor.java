@@ -244,6 +244,8 @@ public class MatroskaExtractor implements Extractor {
   private static final int ID_CONTENT_ENCRYPTION_AES_SETTINGS = 0x47E7;
   private static final int ID_CONTENT_ENCRYPTION_AES_SETTINGS_CIPHER_MODE = 0x47E8;
   private static final int ID_CUES = 0x1C53BB6B;
+  // Maximum tail region inspected when SeekHead does not announce the Cues element.
+  private static final int CUES_TAIL_SCAN_BYTES = 16 * 1024 * 1024;
   private static final int ID_CUE_POINT = 0xBB;
   private static final int ID_CUE_TIME = 0xB3;
   private static final int ID_CUE_TRACK_POSITIONS = 0xB7;
@@ -459,6 +461,9 @@ public class MatroskaExtractor implements Extractor {
   private boolean seekForCues;
   private long cuesContentPosition = C.INDEX_UNSET;
   private long seekPositionAfterBuildingCues = C.INDEX_UNSET;
+  private boolean tailCuesScanPending;
+  private boolean tailCuesScanInProgress;
+  private boolean tailCuesScanAttempted;
   private long clusterTimecodeUs = C.TIME_UNSET;
   // Target timestamp for the current seek; used only to trace forward Cluster scanning.
   private long diagnosticSeekTargetUs = C.TIME_UNSET;
@@ -618,10 +623,13 @@ public class MatroskaExtractor implements Extractor {
   @Override
   public final int read(ExtractorInput input, PositionHolder seekPosition) throws IOException {
     haveOutputSample = false;
+    if (tailCuesScanInProgress) {
+      return scanTailForCues(input, seekPosition);
+    }
     boolean continueReading = true;
     while (continueReading && !haveOutputSample) {
       continueReading = reader.read(input);
-      if (continueReading && maybeSeekForCues(seekPosition, input.getPosition())) {
+      if (continueReading && maybeSeekForCues(seekPosition, input.getPosition(), input.getLength())) {
         return Extractor.RESULT_SEEK;
       }
     }
@@ -787,6 +795,11 @@ public class MatroskaExtractor implements Extractor {
         seenClusterPositionForCurrentCuePoint = false;
         break;
       case ID_CLUSTER:
+        // If SeekHead omitted Cues, schedule one bounded scan of the file tail.
+        if (!sentSeekMap && cuesContentPosition == C.INDEX_UNSET
+            && seekForCuesEnabled && !tailCuesScanAttempted) {
+          tailCuesScanPending = true;
+        }
         // Keep a safe byte position for seeking to this Cluster.
         // For a known-size Cluster, reconstruct the element start from its content position.
         // For an unknown-size Cluster, DefaultEbmlReader immediately closes the Cluster master
@@ -2164,19 +2177,104 @@ public class MatroskaExtractor implements Extractor {
    * @param currentPosition Current position of the input.
    * @return Whether the seek position was updated.
    */
-  private boolean maybeSeekForCues(PositionHolder seekPosition, long currentPosition) {
+  private boolean maybeSeekForCues(
+      PositionHolder seekPosition, long currentPosition, long inputLength) {
     if (seekForCues) {
       seekPositionAfterBuildingCues = currentPosition;
       seekPosition.position = cuesContentPosition;
       seekForCues = false;
       return true;
     }
-    // After parsing Cues, seek back to original position if available. We will not do this unless
-    // we seeked to get to the Cues in the first place.
+    // If SeekHead omitted Cues, inspect a bounded region at the end of the file.
+    if (tailCuesScanPending && inputLength != C.LENGTH_UNSET
+        && inputLength > segmentContentPosition) {
+      tailCuesScanPending = false;
+      tailCuesScanAttempted = true;
+      seekPositionAfterBuildingCues = currentPosition;
+      tailCuesScanInProgress = true;
+      seekPosition.position = max(segmentContentPosition, inputLength - CUES_TAIL_SCAN_BYTES);
+      Log.i(TAG, "INDEX_DIAG_CUES_TAIL_SCAN start=" + seekPosition.position
+          + " length=" + inputLength);
+      return true;
+    }
+    // Return to the saved parser position after Cues have been parsed, or after an unsuccessful
+    // tail scan. Keep the progressive Cluster index as a fallback if no valid Cues are found.
     if (sentSeekMap && seekPositionAfterBuildingCues != C.INDEX_UNSET) {
       seekPosition.position = seekPositionAfterBuildingCues;
       seekPositionAfterBuildingCues = C.INDEX_UNSET;
       return true;
+    }
+    return false;
+  }
+
+  /**
+   * Reads a bounded tail region and locates a plausible Cues element. The regular EBML reader
+   * then parses the element and builds the actual seek map.
+   */
+  private int scanTailForCues(ExtractorInput input, PositionHolder seekPosition)
+      throws IOException {
+    long remaining = input.getLength() - input.getPosition();
+    if (remaining <= 0 || remaining > CUES_TAIL_SCAN_BYTES) {
+      tailCuesScanInProgress = false;
+      seekPosition.position = seekPositionAfterBuildingCues;
+      Log.w(TAG, "INDEX_DIAG_CUES_TAIL_SCAN no_data");
+      return Extractor.RESULT_SEEK;
+    }
+    byte[] tail = new byte[(int) remaining];
+    input.readFully(tail, 0, tail.length);
+    int candidate = findCuesElement(tail);
+    tailCuesScanInProgress = false;
+    if (candidate >= 0) {
+      seekPosition.position = input.getPosition() - tail.length + candidate;
+      Log.i(TAG, "INDEX_DIAG_CUES_TAIL_SCAN found bytePosition=" + seekPosition.position
+          + " tailOffset=" + candidate + " tailBytes=" + tail.length);
+    } else {
+      seekPosition.position = seekPositionAfterBuildingCues;
+      Log.w(TAG, "INDEX_DIAG_CUES_TAIL_SCAN not_found tailBytes=" + tail.length);
+    }
+    return Extractor.RESULT_SEEK;
+  }
+
+  /** Finds a Cues element with a valid EBML size and the expected Cue child identifiers. */
+  private static int findCuesElement(byte[] data) {
+    for (int i = data.length - 6; i >= 0; i--) {
+      if ((data[i] & 0xFF) != 0x1C || (data[i + 1] & 0xFF) != 0x53
+          || (data[i + 2] & 0xFF) != 0xBB || (data[i + 3] & 0xFF) != 0x6B) {
+        continue;
+      }
+      int firstSizeByte = data[i + 4] & 0xFF;
+      int sizeLength = 1;
+      int mask = 0x80;
+      while (sizeLength <= 8 && (firstSizeByte & mask) == 0) {
+        mask >>>= 1;
+        sizeLength++;
+      }
+      if (sizeLength > 8 || i + 4 + sizeLength > data.length) {
+        continue;
+      }
+      long payloadSize = firstSizeByte & (mask - 1);
+      for (int j = 1; j < sizeLength; j++) {
+        payloadSize = (payloadSize << 8) | (data[i + 4 + j] & 0xFFL);
+      }
+      int payloadStart = i + 4 + sizeLength;
+      if (payloadSize < 8 || payloadSize > data.length - payloadStart) {
+        continue;
+      }
+      int payloadEnd = payloadStart + (int) payloadSize;
+      if (containsByte(data, payloadStart, payloadEnd, (byte) 0xBB)
+          && containsByte(data, payloadStart, payloadEnd, (byte) 0xB3)
+          && containsByte(data, payloadStart, payloadEnd, (byte) 0xF1)) {
+        return i;
+      }
+    }
+    return -1;
+  }
+
+  private static boolean containsByte(byte[] data, int start, int end, byte value) {
+    for (int i = start; i < end; i++) {
+      if (data[i] == value) {
+        return true;
+      }
     }
     return false;
   }
