@@ -1537,7 +1537,7 @@ public class MatroskaExtractor implements Extractor {
           }
           // Note: If we ever want to support DRM protected subtitles then we'll need to output the
           // appropriate encryption data here.
-          track.output.sampleData(subtitleSample, subtitleSample.limit());
+          track.output.sampleData(subtitleSample, subtitleSample.limit(), TrackOutput.SAMPLE_DATA_PART_MAIN);
           size += subtitleSample.limit();
         }
       }
@@ -1737,7 +1737,7 @@ public class MatroskaExtractor implements Extractor {
           sampleCurrentNalBytesRemaining = nalLength.readUnsignedIntToInt();
           // Write a start code for the current NAL unit.
           nalStartCode.setPosition(0);
-          output.sampleData(nalStartCode, 4);
+          output.sampleData(nalStartCode, 4, TrackOutput.SAMPLE_DATA_PART_MAIN);
           sampleBytesWritten += 4;
         } else {
           // Write the payload of the NAL unit.
@@ -1769,7 +1769,7 @@ public class MatroskaExtractor implements Extractor {
       // [2]
       // https://android.googlesource.com/platform/frameworks/av/+/lollipop-release/media/libstagefright/NuMediaExtractor.cpp#474
       vorbisNumPageSamples.setPosition(0);
-      output.sampleData(vorbisNumPageSamples, 4);
+      output.sampleData(vorbisNumPageSamples, 4, TrackOutput.SAMPLE_DATA_PART_MAIN);
       sampleBytesWritten += 4;
     }
 
@@ -1902,7 +1902,7 @@ public class MatroskaExtractor implements Extractor {
     int strippedBytesLeft = sampleStrippedBytes.bytesLeft();
     if (strippedBytesLeft > 0) {
       bytesWritten = min(length, strippedBytesLeft);
-      output.sampleData(sampleStrippedBytes, bytesWritten);
+      output.sampleData(sampleStrippedBytes, bytesWritten, TrackOutput.SAMPLE_DATA_PART_MAIN);
     } else {
       bytesWritten = output.sampleData(input, length, false);
     }
