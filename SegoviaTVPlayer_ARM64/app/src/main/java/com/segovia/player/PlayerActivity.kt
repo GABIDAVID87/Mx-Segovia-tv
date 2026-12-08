@@ -16,7 +16,14 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.Timeline
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DataSource
+import androidx.media3.datasource.DataSpec
+import androidx.media3.datasource.DefaultDataSource
+import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.datasource.TransferListener
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.datasource.HttpDataSource
 import androidx.media3.exoplayer.analytics.AnalyticsListener
 import androidx.media3.exoplayer.source.LoadEventInfo
@@ -86,7 +93,56 @@ class PlayerActivity : Activity() {
     }
 
     private fun initializePlayer(url: String) {
-        val exo = ExoPlayer.Builder(this).build()
+        val httpFactory = DefaultHttpDataSource.Factory()
+            .setAllowCrossProtocolRedirects(true)
+            .setTransferListener(object : TransferListener {
+                override fun onTransferInitializing(
+                    source: DataSource,
+                    dataSpec: DataSpec,
+                    isNetwork: Boolean
+                ) {
+                    CrashLog.appendDiagnostic(
+                        this@PlayerActivity,
+                        "HTTP_INITIALIZING uri=${safeUri(dataSpec.uri)} position=${dataSpec.position} length=${dataSpec.length} inferredRange=${rangeFor(dataSpec)} network=$isNetwork"
+                    )
+                }
+
+                override fun onTransferStart(
+                    source: DataSource,
+                    dataSpec: DataSpec,
+                    isNetwork: Boolean
+                ) {
+                    val http = source as? HttpDataSource
+                    CrashLog.appendDiagnostic(
+                        this@PlayerActivity,
+                        "HTTP_RESPONSE uri=${safeUri(http?.uri ?: dataSpec.uri)} requestPosition=${dataSpec.position} inferredRange=${rangeFor(dataSpec)} status=${http?.responseCode ?: -1} responseHeaders=${http?.responseHeaders?.let { relevantHeaders(it) } ?: "N/A"}"
+                    )
+                }
+
+                override fun onBytesTransferred(
+                    source: DataSource,
+                    dataSpec: DataSpec,
+                    isNetwork: Boolean,
+                    bytesTransferred: Int
+                ) = Unit
+
+                override fun onTransferEnd(
+                    source: DataSource,
+                    dataSpec: DataSpec,
+                    isNetwork: Boolean
+                ) {
+                    CrashLog.appendDiagnostic(
+                        this@PlayerActivity,
+                        "HTTP_END uri=${safeUri(dataSpec.uri)} requestPosition=${dataSpec.position} network=$isNetwork"
+                    )
+                }
+            })
+        val dataSourceFactory = DefaultDataSource.Factory(this, httpFactory)
+        val mediaSourceFactory = DefaultMediaSourceFactory(this)
+            .setDataSourceFactory(dataSourceFactory)
+        val exo = ExoPlayer.Builder(this)
+            .setMediaSourceFactory(mediaSourceFactory)
+            .build()
         player = exo
         playerView.player = exo
 
@@ -190,6 +246,21 @@ class PlayerActivity : Activity() {
 
     private fun safeUri(uri: Uri): String =
         uri.buildUpon().clearQuery().fragment(null).build().toString()
+
+    private fun rangeFor(dataSpec: DataSpec): String =
+        if (dataSpec.position > 0L) {
+            if (dataSpec.length >= 0L) {
+                "bytes=${dataSpec.position}-${dataSpec.position + dataSpec.length - 1L}"
+            } else {
+                "bytes=${dataSpec.position}-"
+            }
+        } else {
+            if (dataSpec.length >= 0L) {
+                "bytes=0-${dataSpec.length - 1L}"
+            } else {
+                "bytes=0-"
+            }
+        }
 
     private fun relevantRequestHeaders(headers: Map<String, String>): String {
         val names = setOf("range", "accept", "accept-encoding")
