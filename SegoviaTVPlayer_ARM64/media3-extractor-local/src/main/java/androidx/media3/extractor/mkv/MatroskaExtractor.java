@@ -460,6 +460,9 @@ public class MatroskaExtractor implements Extractor {
   private long cuesContentPosition = C.INDEX_UNSET;
   private long seekPositionAfterBuildingCues = C.INDEX_UNSET;
   private long clusterTimecodeUs = C.TIME_UNSET;
+  // Target timestamp for the current seek; used only to trace forward Cluster scanning.
+  private long diagnosticSeekTargetUs = C.TIME_UNSET;
+  private boolean diagnosticSeekTargetClusterReached;
   // Absolute position of the current Cluster element (including its EBML header).
   private long clusterElementPosition = C.INDEX_UNSET;
   private long lastIndexedClusterPosition = C.INDEX_UNSET;
@@ -596,6 +599,8 @@ public class MatroskaExtractor implements Extractor {
             : C.INDEX_UNSET;
     lastIndexedClusterPosition = clusterElementPosition;
     clusterTimecodeUs = C.TIME_UNSET;
+    diagnosticSeekTargetUs = timeUs;
+    diagnosticSeekTargetClusterReached = false;
     blockState = BLOCK_STATE_START;
     reader.reset();
     varintReader.reset();
@@ -1108,9 +1113,23 @@ public class MatroskaExtractor implements Extractor {
         break;
       case ID_TIME_CODE:
         clusterTimecodeUs = scaleTimecodeToUs(value);
+        long scanDeltaUs = diagnosticSeekTargetUs == C.TIME_UNSET
+            ? C.TIME_UNSET : diagnosticSeekTargetUs - clusterTimecodeUs;
         Log.i(TAG, "INDEX_DIAG_CLUSTER_TIMECODE timeUs=" + clusterTimecodeUs
             + " timeMs=" + (clusterTimecodeUs / 1000)
-            + " clusterByte=" + clusterElementPosition);
+            + " clusterByte=" + clusterElementPosition
+            + " seekTargetUs=" + diagnosticSeekTargetUs
+            + " seekTargetMs=" + (diagnosticSeekTargetUs == C.TIME_UNSET
+                ? C.TIME_UNSET : diagnosticSeekTargetUs / 1000)
+            + " targetDeltaUs=" + scanDeltaUs);
+        if (!diagnosticSeekTargetClusterReached
+            && diagnosticSeekTargetUs != C.TIME_UNSET
+            && clusterTimecodeUs >= diagnosticSeekTargetUs) {
+          diagnosticSeekTargetClusterReached = true;
+          Log.i(TAG, "INDEX_DIAG_SCAN_TARGET_CLUSTER_REACHED targetUs="
+              + diagnosticSeekTargetUs + " clusterTimeUs=" + clusterTimecodeUs
+              + " clusterByte=" + clusterElementPosition);
+        }
         break;
       case ID_BLOCK_DURATION:
         blockDurationUs = scaleTimecodeToUs(value);
