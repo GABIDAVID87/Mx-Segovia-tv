@@ -14,8 +14,7 @@ import java.util.Locale
 import kotlin.system.exitProcess
 
 /**
- * Guarda errores fatales y errores de reproducción para poder copiarlos
- * desde la pantalla principal después de que la aplicación se cierre.
+ * Stores fatal errors, playback errors and temporary playback diagnostics.
  */
 object CrashLog {
     private const val PREFS = "segovia_crash_log"
@@ -42,7 +41,21 @@ object CrashLog {
     }
 
     fun savePlaybackError(context: Context, throwable: Throwable) {
-        save(context.applicationContext, "ERROR DE REPRODUCCIÓN MEDIA3", Thread.currentThread().name, throwable)
+        save(
+            context.applicationContext,
+            "ERROR DE REPRODUCCIÓN MEDIA3",
+            Thread.currentThread().name,
+            throwable
+        )
+    }
+
+    @Synchronized
+    fun appendDiagnostic(context: Context, message: String) {
+        val prefs = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val date = SimpleDateFormat("HH:mm:ss.SSS", Locale.getDefault()).format(Date())
+        val previous = prefs.getString(KEY_LAST_ERROR, null).orEmpty()
+        val updated = (previous + "\n[$date] $message").takeLast(18000)
+        prefs.edit().putString(KEY_LAST_ERROR, updated).commit()
     }
 
     fun read(context: Context): String? =
@@ -54,7 +67,7 @@ object CrashLog {
         val error = read(context) ?: return false
         val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
         clipboard.setPrimaryClip(ClipData.newPlainText("Error Segovia TV Player", error))
-        Toast.makeText(context, "Error copiado. Pegalo en este chat.", Toast.LENGTH_LONG).show()
+        Toast.makeText(context, "Informe copiado. Pegalo en este chat.", Toast.LENGTH_LONG).show()
         return true
     }
 
@@ -72,7 +85,6 @@ object CrashLog {
             appendLine()
             append(writer.toString())
         }
-        // commit() es intencional: en un cierre fatal necesitamos guardar antes de salir.
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             .edit()
             .putString(KEY_LAST_ERROR, report)
