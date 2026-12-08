@@ -1904,7 +1904,8 @@ public class MatroskaExtractor implements Extractor {
       bytesWritten = min(length, strippedBytesLeft);
       output.sampleData(sampleStrippedBytes, bytesWritten, TrackOutput.SAMPLE_DATA_PART_MAIN);
     } else {
-      bytesWritten = output.sampleData(input, length, false);
+      bytesWritten = output.sampleData(
+          input, length, /* allowEndOfInput= */ false, TrackOutput.SAMPLE_DATA_PART_MAIN);
     }
     return bytesWritten;
   }
