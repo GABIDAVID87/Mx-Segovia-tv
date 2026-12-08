@@ -143,7 +143,7 @@ class PlayerActivity : Activity() {
                 val spec = loadEventInfo.dataSpec
                 CrashLog.appendDiagnostic(
                     this@PlayerActivity,
-                    "LOAD_START uri=${safeUri(spec.uri)} position=${spec.position} length=${spec.length} type=${mediaLoadData.dataType}"
+                    "LOAD_START uri=${safeUri(spec.uri)} hasId=${spec.uri.getQueryParameter("id") != null} position=${spec.position} length=${spec.length} requestHeaders=${relevantRequestHeaders(spec.httpRequestHeaders)} type=${mediaLoadData.dataType}"
                 )
             }
 
@@ -154,7 +154,7 @@ class PlayerActivity : Activity() {
             ) {
                 CrashLog.appendDiagnostic(
                     this@PlayerActivity,
-                    "LOAD_COMPLETE uri=${safeUri(loadEventInfo.uri)} bytes=${loadEventInfo.bytesLoaded} durationMs=${loadEventInfo.loadDurationMs} headers=${relevantHeaders(loadEventInfo.responseHeaders)}"
+                    "LOAD_COMPLETE uri=${safeUri(loadEventInfo.uri)} position=${loadEventInfo.dataSpec.position} length=${loadEventInfo.dataSpec.length} bytes=${loadEventInfo.bytesLoaded} durationMs=${loadEventInfo.loadDurationMs} responseHeaders=${relevantHeaders(loadEventInfo.responseHeaders)}"
                 )
             }
 
@@ -173,7 +173,7 @@ class PlayerActivity : Activity() {
                     ?.take(300)
                 CrashLog.appendDiagnostic(
                     this@PlayerActivity,
-                    "LOAD_ERROR uri=${safeUri(spec.uri)} position=${spec.position} length=${spec.length} bytes=${loadEventInfo.bytesLoaded} canceled=$wasCanceled error=${error.javaClass.simpleName}: ${error.message} responseBody=${responseBody ?: "N/A"} headers=${relevantHeaders(loadEventInfo.responseHeaders)}"
+                    "LOAD_ERROR uri=${safeUri(spec.uri)} position=${spec.position} length=${spec.length} requestHeaders=${relevantRequestHeaders(spec.httpRequestHeaders)} bytes=${loadEventInfo.bytesLoaded} canceled=$wasCanceled error=${error.javaClass.simpleName}: ${error.message} responseBody=${responseBody ?: "N/A"} responseHeaders=${relevantHeaders(loadEventInfo.responseHeaders)}"
                 )
             }
         })
@@ -190,6 +190,14 @@ class PlayerActivity : Activity() {
 
     private fun safeUri(uri: Uri): String =
         uri.buildUpon().clearQuery().fragment(null).build().toString()
+
+    private fun relevantRequestHeaders(headers: Map<String, String>): String {
+        val names = setOf("range", "accept", "accept-encoding")
+        return headers.entries
+            .filter { it.key.lowercase() in names }
+            .joinToString("; ") { "${it.key}=${it.value}" }
+            .ifEmpty { "N/A" }
+    }
 
     private fun relevantHeaders(headers: Map<String, List<String>>): String {
         val names = setOf("accept-ranges", "content-range", "content-length", "content-type")
