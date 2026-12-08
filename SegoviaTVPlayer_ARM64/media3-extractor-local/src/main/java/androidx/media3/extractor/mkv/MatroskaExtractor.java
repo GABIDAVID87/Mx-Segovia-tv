@@ -862,24 +862,25 @@ public class MatroskaExtractor implements Extractor {
         }
         break;
       case ID_CUES:
-        if (!sentSeekMap) {
-          // First try the Matroska Cues index, which is the most accurate seek map.
-          SeekMap cuesSeekMap = buildSeekMap(cueTimesUs, cueClusterPositions);
-          Log.i(TAG, "INDEX_DIAG_CUES_MAP seekable=" + cuesSeekMap.isSeekable()
-              + " durationUs=" + durationUs
-              + " cueCount=" + (cueTimesUs == null ? -1 : cueTimesUs.size()));
-          if (cuesSeekMap.isSeekable()) {
-            extractorOutput.seekMap(new DiagnosticSeekMap(cuesSeekMap));
-          } else {
-            // Some MKV files advertise Cues in SeekHead but the Cues data is empty,
-            // incomplete, or unusable. Do not publish Unseekable permanently: use the
-            // VLC-style Cluster/keyframe index as a fallback while playback proceeds.
-            vlcStyleSeekMap = new VlcStyleSeekMap();
-            extractorOutput.seekMap(vlcStyleSeekMap);
-          }
+        // Cues is the authoritative Matroska seek index. It may appear after the first
+        // Cluster and therefore after a progressive VLC-style map has already been published.
+        // In that case, replace the provisional map with the complete Cues map instead of
+        // discarding the index. This makes subsequent seeks use exact Cluster positions.
+        SeekMap cuesSeekMap = buildSeekMap(cueTimesUs, cueClusterPositions);
+        Log.i(TAG, "INDEX_DIAG_CUES_MAP seekable=" + cuesSeekMap.isSeekable()
+            + " durationUs=" + durationUs
+            + " cueCount=" + (cueTimesUs == null ? -1 : cueTimesUs.size())
+            + " replacingProvisionalMap=" + sentSeekMap);
+        if (cuesSeekMap.isSeekable()) {
+          extractorOutput.seekMap(new DiagnosticSeekMap(cuesSeekMap));
           sentSeekMap = true;
-        } else {
-          // A seek map was already published before Cues were encountered.
+          vlcStyleSeekMap = null;
+        } else if (!sentSeekMap) {
+          // Cues is absent, empty, incomplete, or unusable. Keep a progressive
+          // Cluster/keyframe index as a fallback.
+          vlcStyleSeekMap = new VlcStyleSeekMap();
+          extractorOutput.seekMap(vlcStyleSeekMap);
+          sentSeekMap = true;
         }
         this.cueTimesUs = null;
         this.cueClusterPositions = null;
