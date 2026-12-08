@@ -80,12 +80,36 @@ object CrashLog {
         return true
     }
 
+    /**
+     * Copies this app process's MatroskaExtractor index diagnostics from logcat
+     * into the saved report. The extractor module cannot call CrashLog directly.
+     */
+    private fun readMatroskaIndexDiagnostics(): String? {
+        var logProcess: java.lang.Process? = null
+        return try {
+            logProcess = Runtime.getRuntime().exec(
+                arrayOf("logcat", "-d", "-v", "time", "-s", "MatroskaExtractor:I")
+            )
+            val lines = logProcess.inputStream.bufferedReader().useLines { sequence ->
+                sequence.filter { it.contains("INDEX_DIAG_") }
+                    .toList()
+                    .takeLast(220)
+            }
+            lines.joinToString("\n").takeLast(18000).ifBlank { null }
+        } catch (error: Exception) {
+            "INDEX_DIAG_CAPTURE_ERROR=${error.javaClass.simpleName}:${error.message}"
+        } finally {
+            logProcess?.destroy()
+        }
+    }
+
     private fun save(context: Context, title: String, threadName: String, throwable: Throwable) {
         val writer = StringWriter()
         throwable.printStackTrace(PrintWriter(writer))
         val date = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault()).format(Date())
         val diagnostics = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             .getString(KEY_DIAGNOSTICS, null)
+        val indexDiagnostics = readMatroskaIndexDiagnostics()
         val report = buildString {
             appendLine("=== SEGOVIA TV PLAYER - INFORME DE ERROR ===")
             appendLine("Fecha: $date")
@@ -99,6 +123,11 @@ object CrashLog {
                 appendLine()
                 appendLine("=== DIAGNÓSTICO DE REPRODUCCIÓN ===")
                 appendLine(diagnostics)
+            }
+            if (!indexDiagnostics.isNullOrBlank()) {
+                appendLine()
+                appendLine("=== ÍNDICE MATROSKA (INDEX_DIAG) ===")
+                appendLine(indexDiagnostics)
             }
         }
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
