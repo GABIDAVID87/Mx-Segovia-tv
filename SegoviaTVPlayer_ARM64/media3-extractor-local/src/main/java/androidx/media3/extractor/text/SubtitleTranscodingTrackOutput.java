@@ -162,7 +162,8 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
     byte[] cuesWithDurationBytes =
         cueEncoder.encode(cuesWithTiming.cues, cuesWithTiming.durationUs);
     parsableScratch.reset(cuesWithDurationBytes);
-    delegate.sampleData(parsableScratch, cuesWithDurationBytes.length);
+    delegate.sampleData(
+        parsableScratch, cuesWithDurationBytes.length, TrackOutput.SAMPLE_DATA_PART_MAIN);
     long outputSampleTimeUs;
     if (cuesWithTiming.startTimeUs == C.TIME_UNSET) {
       checkState(currentFormat.subsampleOffsetUs == Format.OFFSET_SAMPLE_RELATIVE);
