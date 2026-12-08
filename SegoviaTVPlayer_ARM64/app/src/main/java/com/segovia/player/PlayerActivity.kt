@@ -17,6 +17,7 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.Timeline
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.datasource.HttpDataSource
 import androidx.media3.exoplayer.analytics.AnalyticsListener
 import androidx.media3.exoplayer.source.LoadEventInfo
 import androidx.media3.exoplayer.source.MediaLoadData
@@ -165,9 +166,14 @@ class PlayerActivity : Activity() {
                 wasCanceled: Boolean
             ) {
                 val spec = loadEventInfo.dataSpec
+                val responseError = error as? HttpDataSource.InvalidResponseCodeException
+                val responseBody = responseError?.responseBody
+                    ?.toString(Charsets.UTF_8)
+                    ?.replace(Regex("[\\r\\n\\t]+"), " ")
+                    ?.take(300)
                 CrashLog.appendDiagnostic(
                     this@PlayerActivity,
-                    "LOAD_ERROR uri=${safeUri(spec.uri)} position=${spec.position} length=${spec.length} bytes=${loadEventInfo.bytesLoaded} canceled=$wasCanceled error=${error.javaClass.simpleName}: ${error.message} headers=${relevantHeaders(loadEventInfo.responseHeaders)}"
+                    "LOAD_ERROR uri=${safeUri(spec.uri)} position=${spec.position} length=${spec.length} bytes=${loadEventInfo.bytesLoaded} canceled=$wasCanceled error=${error.javaClass.simpleName}: ${error.message} responseBody=${responseBody ?: "N/A"} headers=${relevantHeaders(loadEventInfo.responseHeaders)}"
                 )
             }
         })
