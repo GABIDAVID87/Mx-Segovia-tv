@@ -1,7 +1,6 @@
 package com.segovia.player
 
 import android.app.Activity
-import android.content.Intent
 import android.graphics.Color
 import android.net.Uri
 import android.os.Bundle
@@ -11,7 +10,6 @@ import android.view.View
 import android.view.WindowManager
 import android.widget.FrameLayout
 import android.widget.TextView
-import android.widget.Toast
 
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
@@ -85,47 +83,17 @@ class PlayerActivity : Activity() {
         )
         setContentView(root)
 
-        // File Manager Plus u otro gestor puede enviar content:// mediante
-        // ACTION_VIEW o ACTION_SEND. También conservamos el lanzamiento por URL
-        // que ya utiliza MainActivity.
-        val mediaUri = incomingMediaUri()
-            ?: intent.getStringExtra(EXTRA_URL)?.let { Uri.parse(it) }
-
-        if (mediaUri == null) {
-            Toast.makeText(this, "No se recibió ningún archivo de video", Toast.LENGTH_LONG).show()
+        val url = intent.getStringExtra(EXTRA_URL)
+        if (url.isNullOrBlank()) {
             finish()
             return
         }
 
-        initializePlayer(mediaUri)
-    }
-
-    @Suppress("DEPRECATION")
-    private fun incomingMediaUri(): Uri? {
-        // Caso habitual: el gestor abre el archivo con ACTION_VIEW.
-        if (intent.action == Intent.ACTION_VIEW && intent.data != null) {
-            return intent.data
-        }
-
-        // Algunos gestores envían el archivo como EXTRA_STREAM.
-        if (intent.action == Intent.ACTION_SEND) {
-            val streamUri = intent.getParcelableExtra<Uri>(Intent.EXTRA_STREAM)
-            if (streamUri != null) return streamUri
-        }
-
-        // Respaldo para gestores que adjuntan el URI en ClipData.
-        val clip = intent.clipData
-        if (clip != null && clip.itemCount > 0) {
-            val clipUri = clip.getItemAt(0).uri
-            if (clipUri != null) return clipUri
-        }
-
-        // Último respaldo para ACTION_VIEW u otros lanzadores.
-        return intent.data
+        initializePlayer(url)
     }
 
     @OptIn(UnstableApi::class)
-    private fun initializePlayer(uri: Uri) {
+    private fun initializePlayer(url: String) {
         val httpFactory = DefaultHttpDataSource.Factory()
             .setTransferListener(object : TransferListener {
                 override fun onTransferInitializing(
@@ -135,7 +103,7 @@ class PlayerActivity : Activity() {
                 ) {
                     CrashLog.appendDiagnostic(
                         this@PlayerActivity,
-                        "SOURCE_INITIALIZING uri=${safeUri(dataSpec.uri)} scheme=${dataSpec.uri.scheme} source=${source.javaClass.simpleName} position=${dataSpec.position} length=${dataSpec.length} inferredRange=${rangeFor(dataSpec)} network=$isNetwork"
+                        "HTTP_INITIALIZING uri=${safeUri(dataSpec.uri)} position=${dataSpec.position} length=${dataSpec.length} inferredRange=${rangeFor(dataSpec)} network=$isNetwork"
                     )
                 }
 
@@ -147,7 +115,7 @@ class PlayerActivity : Activity() {
                     val http = source as? HttpDataSource
                     CrashLog.appendDiagnostic(
                         this@PlayerActivity,
-                        "SOURCE_START uri=${safeUri(http?.uri ?: dataSpec.uri)} scheme=${dataSpec.uri.scheme} source=${source.javaClass.simpleName} requestPosition=${dataSpec.position} inferredRange=${rangeFor(dataSpec)} status=${http?.responseCode ?: -1} responseHeaders=${http?.responseHeaders?.let { relevantHeaders(it) } ?: "N/A"} network=$isNetwork"
+                        "HTTP_RESPONSE uri=${safeUri(http?.uri ?: dataSpec.uri)} requestPosition=${dataSpec.position} inferredRange=${rangeFor(dataSpec)} status=${http?.responseCode ?: -1} responseHeaders=${http?.responseHeaders?.let { relevantHeaders(it) } ?: "N/A"}"
                     )
                 }
 
@@ -165,13 +133,10 @@ class PlayerActivity : Activity() {
                 ) {
                     CrashLog.appendDiagnostic(
                         this@PlayerActivity,
-                        "SOURCE_END uri=${safeUri(dataSpec.uri)} scheme=${dataSpec.uri.scheme} source=${source.javaClass.simpleName} requestPosition=${dataSpec.position} network=$isNetwork"
+                        "HTTP_END uri=${safeUri(dataSpec.uri)} requestPosition=${dataSpec.position} network=$isNetwork"
                     )
                 }
             })
-        // DefaultDataSource admite HTTP/HTTPS, content:// y file://.
-        // El permiso temporal de lectura de content:// lo concede Android
-        // al iniciar esta Activity desde el gestor de archivos.
         val dataSourceFactory = DefaultDataSource.Factory(this, httpFactory)
         val mediaSourceFactory = DefaultMediaSourceFactory(this)
             .setDataSourceFactory(dataSourceFactory)
@@ -184,7 +149,7 @@ class PlayerActivity : Activity() {
         CrashLog.clearDiagnostics(this)
         CrashLog.appendDiagnostic(
             this,
-            "PLAYER_START scheme=${uri.scheme} uri=${safeUri(uri)} action=${intent.action}"
+            "PLAYER_START url=${safeUri(Uri.parse(url))}"
         )
 
         exo.addListener(object : Player.Listener {
@@ -234,7 +199,7 @@ class PlayerActivity : Activity() {
                 val spec = loadEventInfo.dataSpec
                 CrashLog.appendDiagnostic(
                     this@PlayerActivity,
-                    "LOAD_START uri=${safeUri(spec.uri)} scheme=${spec.uri.scheme} hasId=${spec.uri.getQueryParameter("id") != null} position=${spec.position} length=${spec.length} requestHeaders=${relevantRequestHeaders(spec.httpRequestHeaders)} type=${mediaLoadData.dataType}"
+                    "LOAD_START uri=${safeUri(spec.uri)} hasId=${spec.uri.getQueryParameter("id") != null} position=${spec.position} length=${spec.length} requestHeaders=${relevantRequestHeaders(spec.httpRequestHeaders)} type=${mediaLoadData.dataType}"
                 )
             }
 
@@ -264,12 +229,12 @@ class PlayerActivity : Activity() {
                     ?.take(300)
                 CrashLog.appendDiagnostic(
                     this@PlayerActivity,
-                    "LOAD_ERROR uri=${safeUri(spec.uri)} scheme=${spec.uri.scheme} position=${spec.position} length=${spec.length} requestHeaders=${relevantRequestHeaders(spec.httpRequestHeaders)} bytes=${loadEventInfo.bytesLoaded} canceled=$wasCanceled error=${error.javaClass.simpleName}: ${error.message} responseBody=${responseBody ?: "N/A"} responseHeaders=${relevantHeaders(loadEventInfo.responseHeaders)}"
+                    "LOAD_ERROR uri=${safeUri(spec.uri)} position=${spec.position} length=${spec.length} requestHeaders=${relevantRequestHeaders(spec.httpRequestHeaders)} bytes=${loadEventInfo.bytesLoaded} canceled=$wasCanceled error=${error.javaClass.simpleName}: ${error.message} responseBody=${responseBody ?: "N/A"} responseHeaders=${relevantHeaders(loadEventInfo.responseHeaders)}"
                 )
             }
         })
 
-        exo.setMediaItem(MediaItem.fromUri(uri))
+        exo.setMediaItem(MediaItem.fromUri(Uri.parse(url)))
         exo.prepare()
         exo.playWhenReady = true
 
